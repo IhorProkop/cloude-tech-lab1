@@ -10,6 +10,11 @@ variable "project" {
   default     = "cloude-tech-lab3"
 }
 
+variable "alert_email" {
+  description = "Email для сповіщень CloudWatch alarm (задається в terraform.tfvars, не в git)"
+  type        = string
+}
+
 variable "az_a" {
   description = "Перша зона доступності"
   type        = string

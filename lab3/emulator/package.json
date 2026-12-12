@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env src/index.mjs",
-    "receiver": "node --env-file-if-exists=.env src/receiver.mjs"
+    "receiver": "node --env-file-if-exists=.env src/receiver.mjs",
+    "send-invalid": "node --env-file-if-exists=.env src/send-invalid.mjs"
   }
 }
