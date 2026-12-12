@@ -1,6 +1,7 @@
 import { batchExecuteStatement, inTransaction, queryJson, sqlParam } from '../shared/data-api.mjs';
 import { InvalidMeasurementError } from '../shared/errors.mjs';
 import { logJson } from '../shared/log.mjs';
+import { putRawMeasurement } from '../shared/raw-store.mjs';
 import { processHumidity } from './handlers/humidity.mjs';
 import { processIlluminance } from './handlers/illuminance.mjs';
 import { processTemperature } from './handlers/temperature.mjs';
@@ -13,13 +14,14 @@ const HANDLERS_BY_SENSOR_TYPE = {
   illuminance: processIlluminance,
 };
 
-function processRecord(record) {
+async function processRecord(record) {
   const measurement = parseMeasurement(record.body);
   const processBySensorType = HANDLERS_BY_SENSOR_TYPE[measurement.sensorType];
   if (!processBySensorType) {
     throw new InvalidMeasurementError(`unknown sensor_type "${measurement.sensorType}"`);
   }
-  return { messageId: record.messageId, measurement, result: processBySensorType(measurement) };
+  const result = await processBySensorType(measurement);
+  return { messageId: record.messageId, rawBody: record.body, measurement, result };
 }
 
 function toInsertParameters({ measurement, result }) {
@@ -45,15 +47,28 @@ function toKeyParameters(items) {
   ]);
 }
 
-async function storeMeasurements(items) {
+async function storeInAurora(items) {
   return inTransaction(async (transactionId) => {
     await batchExecuteStatement(INSERT_MEASUREMENT_SQL, items.map(toInsertParameters), { transactionId });
     return queryJson(buildInsertedInTransactionSql(items.length), toKeyParameters(items), { transactionId });
   });
 }
 
+function storeInDynamoDb(items) {
+  return Promise.allSettled(
+    items.map(({ measurement, rawBody }) =>
+      putRawMeasurement({
+        sensorId: measurement.sensorId,
+        sensorType: measurement.sensorType,
+        measuredAt: measurement.measuredAt,
+        rawBody,
+      }),
+    ),
+  );
+}
+
 function typeCounters(summary, sensorType) {
-  summary.byType[sensorType] ??= { valid: 0, stored: 0, anomalies: 0 };
+  summary.byType[sensorType] ??= { valid: 0, auroraStored: 0, anomalies: 0, dynamodbStored: 0 };
   return summary.byType[sensorType];
 }
 
@@ -67,43 +82,93 @@ function logFailedMessage(record, reason) {
   });
 }
 
+function emptySummary(received) {
+  return {
+    received,
+    valid: 0,
+    failed: 0,
+    aurora: { stored: 0, duplicates: 0, anomalies: 0, failed: 0 },
+    dynamodb: { stored: 0, duplicates: 0, failed: 0 },
+    byType: {},
+  };
+}
+
+async function writeValidItems(validItems, summary, failedMessageIds) {
+  const [auroraOutcome, dynamoOutcomes] = await Promise.all([
+    storeInAurora(validItems).then(
+      (insertedByType) => ({ ok: true, insertedByType }),
+      (error) => ({ ok: false, error }),
+    ),
+    storeInDynamoDb(validItems),
+  ]);
+
+  if (auroraOutcome.ok) {
+    for (const { sensor_type: sensorType, stored, anomalies } of auroraOutcome.insertedByType) {
+      const counters = typeCounters(summary, sensorType);
+      counters.auroraStored += stored;
+      counters.anomalies += anomalies;
+      summary.aurora.stored += stored;
+      summary.aurora.anomalies += anomalies;
+    }
+    summary.aurora.duplicates = validItems.length - summary.aurora.stored;
+  } else {
+    summary.aurora.failed = validItems.length;
+    for (const item of validItems) failedMessageIds.add(item.messageId);
+    logJson({
+      event: 'aurora-write-failed',
+      error: auroraOutcome.error.name,
+      message: auroraOutcome.error.message,
+      messages: validItems.length,
+    });
+  }
+
+  dynamoOutcomes.forEach((outcome, index) => {
+    const item = validItems[index];
+    if (outcome.status === 'fulfilled') {
+      if (outcome.value === 'stored') {
+        summary.dynamodb.stored += 1;
+        typeCounters(summary, item.measurement.sensorType).dynamodbStored += 1;
+      } else {
+        summary.dynamodb.duplicates += 1;
+      }
+      return;
+    }
+    summary.dynamodb.failed += 1;
+    failedMessageIds.add(item.messageId);
+    logJson({
+      event: 'dynamodb-write-failed',
+      messageId: item.messageId,
+      error: outcome.reason?.name,
+      message: outcome.reason?.message,
+    });
+  });
+}
+
 export async function handler(event) {
   const records = event.Records ?? [];
-  const summary = { received: records.length, stored: 0, duplicates: 0, anomalies: 0, failed: 0, byType: {} };
-  const failedMessageIds = [];
+  const summary = emptySummary(records.length);
+  const failedMessageIds = new Set();
   const validItems = [];
 
-  for (const record of records) {
-    try {
-      const item = processRecord(record);
-      validItems.push(item);
-      typeCounters(summary, item.measurement.sensorType).valid += 1;
-    } catch (error) {
-      failedMessageIds.push(record.messageId);
-      logFailedMessage(record, error instanceof InvalidMeasurementError ? error.message : `${error.name}: ${error.message}`);
+  const outcomes = await Promise.allSettled(records.map(processRecord));
+  outcomes.forEach((outcome, index) => {
+    const record = records[index];
+    if (outcome.status === 'fulfilled') {
+      validItems.push(outcome.value);
+      typeCounters(summary, outcome.value.measurement.sensorType).valid += 1;
+      return;
     }
-  }
+    const error = outcome.reason;
+    failedMessageIds.add(record.messageId);
+    logFailedMessage(record, error instanceof InvalidMeasurementError ? error.message : `${error.name}: ${error.message}`);
+  });
 
   validItems.sort((left, right) => left.measurement.measuredAtMs - right.measurement.measuredAtMs);
+  summary.valid = validItems.length;
 
-  if (validItems.length > 0) {
-    try {
-      const insertedByType = await storeMeasurements(validItems);
-      for (const { sensor_type: sensorType, stored, anomalies } of insertedByType) {
-        const counters = typeCounters(summary, sensorType);
-        counters.stored += stored;
-        counters.anomalies += anomalies;
-        summary.stored += stored;
-        summary.anomalies += anomalies;
-      }
-      summary.duplicates = validItems.length - summary.stored;
-    } catch (error) {
-      for (const item of validItems) failedMessageIds.push(item.messageId);
-      logJson({ event: 'batch-write-failed', error: error.name, message: error.message, messages: validItems.length });
-    }
-  }
+  if (validItems.length > 0) await writeValidItems(validItems, summary, failedMessageIds);
 
-  summary.failed = failedMessageIds.length;
+  summary.failed = failedMessageIds.size;
   logJson({ event: 'batch-processed', ...summary });
-  return { batchItemFailures: failedMessageIds.map((itemIdentifier) => ({ itemIdentifier })) };
+  return { batchItemFailures: [...failedMessageIds].map((itemIdentifier) => ({ itemIdentifier })) };
 }

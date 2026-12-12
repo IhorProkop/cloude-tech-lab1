@@ -1,6 +1,7 @@
 import { isDatabaseWakingUp, queryJson, sqlParam } from '../shared/data-api.mjs';
 import { badRequest, jsonResponse } from '../shared/http.mjs';
 import { logJson } from '../shared/log.mjs';
+import { queryRawHistory } from '../shared/raw-store.mjs';
 import { InvalidHistoryQueryError, parseHistoryQuery } from './query.mjs';
 
 const HISTORY_SQL = `
@@ -15,7 +16,7 @@ SELECT sensor_id, sensor_type, value, unit, normalized_value, normalized_unit, l
  LIMIT :limit
 `;
 
-function toMeasurement(row) {
+function fromAuroraRow(row) {
   return {
     sensor_id: row.sensor_id,
     sensor_type: row.sensor_type,
@@ -31,6 +32,48 @@ function toMeasurement(row) {
   };
 }
 
+function parseRawBody(rawBody) {
+  try {
+    return JSON.parse(rawBody);
+  } catch {
+    return {};
+  }
+}
+
+function fromRawItem(item) {
+  const raw = parseRawBody(item.rawBody);
+  return {
+    sensor_id: item.sensorId,
+    sensor_type: item.sensorType ?? raw.sensor_type ?? null,
+    value: raw.value ?? null,
+    unit: raw.unit ?? null,
+    normalized_value: null,
+    normalized_unit: null,
+    location: raw.location ?? null,
+    measured_at: item.measuredAt,
+    delta: null,
+    is_anomaly: null,
+    anomaly_reason: null,
+    received_at: item.receivedAt ?? null,
+    raw_body: item.rawBody ?? null,
+  };
+}
+
+async function readFromAurora(query) {
+  const rows = await queryJson(HISTORY_SQL, [
+    sqlParam.text('sensor_id', query.sensorId),
+    sqlParam.text('from', query.from),
+    sqlParam.text('to', query.to),
+    sqlParam.long('limit', query.limit),
+  ]);
+  return rows.map(fromAuroraRow);
+}
+
+async function readFromDynamoDb(query) {
+  const items = await queryRawHistory(query);
+  return items.map(fromRawItem);
+}
+
 export async function handler(event) {
   let query;
   try {
@@ -42,16 +85,17 @@ export async function handler(event) {
 
   const startedAtMs = Date.now();
   try {
-    const rows = await queryJson(HISTORY_SQL, [
-      sqlParam.text('sensor_id', query.sensorId),
-      sqlParam.text('from', query.from),
-      sqlParam.text('to', query.to),
-      sqlParam.long('limit', query.limit),
-    ]);
-    logJson({ event: 'history-served', ...query, rows: rows.length, durationMs: Date.now() - startedAtMs });
-    return jsonResponse(200, rows.map(toMeasurement));
+    const measurements = query.source === 'dynamodb' ? await readFromDynamoDb(query) : await readFromAurora(query);
+    logJson({ event: 'history-served', ...query, rows: measurements.length, durationMs: Date.now() - startedAtMs });
+    return jsonResponse(200, measurements);
   } catch (error) {
-    logJson({ event: 'history-failed', ...query, error: error.name, message: error.message });
+    logJson({
+      event: 'history-failed',
+      ...query,
+      error: error.name,
+      message: error.message,
+      durationMs: Date.now() - startedAtMs,
+    });
     if (isDatabaseWakingUp(error)) {
       return jsonResponse(503, { message: 'Database is resuming, retry in a few seconds' }, { 'retry-after': '5' });
     }

@@ -10,6 +10,10 @@ locals {
     DB_NAME        = var.db_name
   }
 
+  storage_environment = merge(local.database_environment, {
+    RAW_TABLE_NAME = aws_dynamodb_table.raw_measurements.name
+  })
+
   function_names = {
     migrate   = "${var.project}-migrate"
     processor = "${var.project}-processor"
@@ -126,6 +130,12 @@ data "aws_iam_policy_document" "processor" {
     actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
     resources = [aws_sqs_queue.measurements.arn]
   }
+
+  statement {
+    sid       = "WriteRawMeasurements"
+    actions   = ["dynamodb:PutItem"]
+    resources = [aws_dynamodb_table.raw_measurements.arn]
+  }
 }
 
 resource "aws_iam_role" "processor" {
@@ -141,7 +151,7 @@ resource "aws_iam_role_policy" "processor" {
 
 resource "aws_lambda_function" "processor" {
   function_name    = local.function_names.processor
-  description      = "Розбирає пачку з SQS, обробляє за sensor_type і записує в Aurora"
+  description      = "Розбирає пачку з SQS, обробляє за sensor_type і записує в Aurora та DynamoDB"
   role             = aws_iam_role.processor.arn
   runtime          = local.lambda_runtime
   architectures    = local.lambda_architectures
@@ -152,7 +162,7 @@ resource "aws_lambda_function" "processor" {
   memory_size      = 256
 
   environment {
-    variables = local.database_environment
+    variables = local.storage_environment
   }
 
   depends_on = [aws_cloudwatch_log_group.functions, aws_iam_role_policy.processor]
@@ -169,6 +179,17 @@ resource "aws_lambda_event_source_mapping" "processor" {
     maximum_concurrency = 5
   }
 }
+
+data "aws_iam_policy_document" "history" {
+  source_policy_documents = [data.aws_iam_policy_document.function_base["history"].json]
+
+  statement {
+    sid       = "ReadRawMeasurements"
+    actions   = ["dynamodb:Query"]
+    resources = [aws_dynamodb_table.raw_measurements.arn]
+  }
+}
+
 resource "aws_iam_role" "history" {
   name               = "${local.function_names.history}-function"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
@@ -177,12 +198,12 @@ resource "aws_iam_role" "history" {
 resource "aws_iam_role_policy" "history" {
   name   = "history"
   role   = aws_iam_role.history.id
-  policy = data.aws_iam_policy_document.function_base["history"].json
+  policy = data.aws_iam_policy_document.history.json
 }
 
 resource "aws_lambda_function" "history" {
   function_name    = local.function_names.history
-  description      = "GET /sensors/{sensor_id}/history: історія вимірювань датчика з Aurora"
+  description      = "GET /sensors/{sensor_id}/history: історія вимірювань датчика з Aurora або DynamoDB"
   role             = aws_iam_role.history.arn
   runtime          = local.lambda_runtime
   architectures    = local.lambda_architectures
@@ -193,7 +214,7 @@ resource "aws_lambda_function" "history" {
   memory_size      = 256
 
   environment {
-    variables = local.database_environment
+    variables = local.storage_environment
   }
 
   depends_on = [aws_cloudwatch_log_group.functions, aws_iam_role_policy.history]

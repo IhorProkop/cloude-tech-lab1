@@ -16,6 +16,7 @@ flowchart LR
     P --> H[humidity.mjs<br/>%]
     P --> I[illuminance.mjs<br/>lx/fc -> lx]
     T & H & I -->|BatchExecuteStatement<br/>INSERT ... ON CONFLICT DO NOTHING| D[(Aurora Serverless v2<br/>PostgreSQL, measurements)]
+    P -->|PutItem<br/>attribute_not_exists| N[(DynamoDB<br/>raw-measurements)]
     P -.->|batchItemFailures| Q
     Q -.->|3 невдалі отримання| DLQ[(SQS<br/>measurements-dlq)]
     C[Клієнт] -->|GET /sensors/id/history| G
@@ -170,8 +171,12 @@ Mapping має `function_response_types = ["ReportBatchItemFailures"]`. Функ
 Один рядок на пачку:
 
 ```json
-{"time":"...","event":"batch-processed","received":10,"stored":9,"duplicates":0,"anomalies":1,"failed":1,"byType":{"temperature":{"valid":3,"stored":3,"anomalies":1},"humidity":{"valid":3,"stored":3,"anomalies":0},"illuminance":{"valid":3,"stored":3,"anomalies":0}}}
+{"time":"...","event":"batch-processed","received":10,"valid":9,"failed":1,"aurora":{"stored":9,"duplicates":0,"anomalies":1,"failed":0},"dynamodb":{"stored":9,"duplicates":0,"failed":0},"byType":{"temperature":{"valid":3,"auroraStored":3,"anomalies":1,"dynamodbStored":3},...}}
 ```
+
+Блоки `aurora` і `dynamodb` з'явилися разом із записом сирих вимірювань у DynamoDB ([NOSQL.md](NOSQL.md)); у
+прикладах перевірок нижче, зроблених до цього, лічильники Aurora ще на верхньому рівні (`stored`,
+`duplicates`, `anomalies`).
 
 І окремий рядок на кожне невдале повідомлення:
 
