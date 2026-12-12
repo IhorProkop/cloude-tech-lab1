@@ -185,7 +185,7 @@ Lambda (поза VPC) --HTTPS, SigV4--> RDS Data API (rds-data.eu-central-1.amaz
   з AWS SDK v3 (`@aws-sdk/client-rds-data` з runtime), передаючи ARN кластера, ARN секрету і назву бази
   (змінні середовища `DB_CLUSTER_ARN`, `DB_SECRET_ARN`, `DB_NAME` з Terraform).
 - Доступ контролює IAM: роль `history` має лише `rds-data:ExecuteStatement` на цей кластер і
-  `secretsmanager:GetSecretValue` на цей секрет; роль `processor` ще й транзакції і `BatchExecuteStatement`.
+  `secretsmanager:GetSecretValue` на цей секрет; роль `processor` ще й `BatchExecuteStatement`.
 - Секрет - той, що створює сама RDS (`manage_master_user_password = true`): пароль генерує і ротує AWS, у
   Terraform state і в коді його немає. Data API з ним працює без додаткових налаштувань, тож власний секрет не
   знадобився.

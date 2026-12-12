@@ -1,4 +1,5 @@
-import { batchExecuteStatement, inTransaction, queryJson, sqlParam } from '../shared/data-api.mjs';
+import { randomInt } from 'node:crypto';
+import { batchExecuteStatement, queryJson, sqlParam } from '../shared/data-api.mjs';
 import { InvalidMeasurementError } from '../shared/errors.mjs';
 import { logJson } from '../shared/log.mjs';
 import { putRawMeasurement } from '../shared/raw-store.mjs';
@@ -6,7 +7,7 @@ import { processCamera } from './handlers/camera.mjs';
 import { processHumidity } from './handlers/humidity.mjs';
 import { processIlluminance } from './handlers/illuminance.mjs';
 import { processTemperature } from './handlers/temperature.mjs';
-import { INSERT_MEASUREMENT_SQL, buildInsertedInTransactionSql } from './insert-measurements.sql.mjs';
+import { INSERT_MEASUREMENT_SQL, buildInsertedByBatchSql } from './insert-measurements.sql.mjs';
 import { parseMeasurement } from './measurement.mjs';
 
 const HANDLERS_BY_SENSOR_TYPE = {
@@ -29,7 +30,12 @@ async function processRecord(record) {
   return { messageId: record.messageId, rawBody: record.body, measurement, result };
 }
 
-function toInsertParameters({ measurement, result }) {
+function batchReceivedAt() {
+  const microseconds = String(randomInt(0, 1000)).padStart(3, '0');
+  return new Date().toISOString().replace('Z', `${microseconds}Z`);
+}
+
+function toInsertParameters({ measurement, result }, receivedAt) {
   return [
     sqlParam.text('sensor_id', measurement.sensorId),
     sqlParam.text('sensor_type', measurement.sensorType),
@@ -43,6 +49,7 @@ function toInsertParameters({ measurement, result }) {
     sqlParam.double('jump_threshold', result.jumpThreshold),
     sqlParam.text('range_anomaly_reason', result.rangeAnomalyReason),
     sqlParam.text('object_key', measurement.objectKey),
+    sqlParam.text('received_at', receivedAt),
   ];
 }
 
@@ -54,10 +61,15 @@ function toKeyParameters(items) {
 }
 
 async function storeInAurora(items) {
-  return inTransaction(async (transactionId) => {
-    await batchExecuteStatement(INSERT_MEASUREMENT_SQL, items.map(toInsertParameters), { transactionId });
-    return queryJson(buildInsertedInTransactionSql(items.length), toKeyParameters(items), { transactionId });
-  });
+  const receivedAt = batchReceivedAt();
+  await batchExecuteStatement(
+    INSERT_MEASUREMENT_SQL,
+    items.map((item) => toInsertParameters(item, receivedAt)),
+  );
+  return queryJson(buildInsertedByBatchSql(items.length), [
+    ...toKeyParameters(items),
+    sqlParam.text('batch_received_at', receivedAt),
+  ]);
 }
 
 function storeInDynamoDb(items) {

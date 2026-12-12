@@ -49,15 +49,9 @@ resource "aws_cloudwatch_log_group" "functions" {
 
 locals {
   data_api_actions_by_function = {
-    migrate = ["rds-data:ExecuteStatement"]
-    history = ["rds-data:ExecuteStatement"]
-    processor = [
-      "rds-data:BeginTransaction",
-      "rds-data:BatchExecuteStatement",
-      "rds-data:ExecuteStatement",
-      "rds-data:CommitTransaction",
-      "rds-data:RollbackTransaction",
-    ]
+    migrate   = ["rds-data:ExecuteStatement"]
+    history   = ["rds-data:ExecuteStatement"]
+    processor = ["rds-data:BatchExecuteStatement", "rds-data:ExecuteStatement"]
   }
 }
 

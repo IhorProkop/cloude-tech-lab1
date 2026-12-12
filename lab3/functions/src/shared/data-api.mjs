@@ -1,12 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  BatchExecuteStatementCommand,
-  BeginTransactionCommand,
-  CommitTransactionCommand,
-  ExecuteStatementCommand,
-  RDSDataClient,
-  RollbackTransactionCommand,
-} from '@aws-sdk/client-rds-data';
+import { BatchExecuteStatementCommand, ExecuteStatementCommand, RDSDataClient } from '@aws-sdk/client-rds-data';
 import { logJson } from './log.mjs';
 
 const RESUME_RETRY_DELAYS_MS = [500, 1000, 1500, 2000, 3000, 3000, 4000, 5000];
@@ -48,40 +41,23 @@ async function sendRetryingWhileDatabaseWakes(command) {
   }
 }
 
-export async function executeStatement(sql, parameters = [], { transactionId } = {}) {
+export async function executeStatement(sql, parameters = []) {
   return sendRetryingWhileDatabaseWakes(
-    new ExecuteStatementCommand({ ...readDatabaseTarget(), sql, parameters, transactionId }),
+    new ExecuteStatementCommand({ ...readDatabaseTarget(), sql, parameters }),
   );
 }
 
-export async function queryJson(sql, parameters = [], { transactionId } = {}) {
+export async function queryJson(sql, parameters = []) {
   const response = await sendRetryingWhileDatabaseWakes(
-    new ExecuteStatementCommand({ ...readDatabaseTarget(), sql, parameters, transactionId, formatRecordsAs: 'JSON' }),
+    new ExecuteStatementCommand({ ...readDatabaseTarget(), sql, parameters, formatRecordsAs: 'JSON' }),
   );
   return response.formattedRecords ? JSON.parse(response.formattedRecords) : [];
 }
 
-export async function batchExecuteStatement(sql, parameterSets, { transactionId } = {}) {
+export async function batchExecuteStatement(sql, parameterSets) {
   return sendRetryingWhileDatabaseWakes(
-    new BatchExecuteStatementCommand({ ...readDatabaseTarget(), sql, parameterSets, transactionId }),
+    new BatchExecuteStatementCommand({ ...readDatabaseTarget(), sql, parameterSets }),
   );
-}
-
-export async function inTransaction(work) {
-  const { resourceArn, secretArn, database } = readDatabaseTarget();
-  const { transactionId } = await sendRetryingWhileDatabaseWakes(
-    new BeginTransactionCommand({ resourceArn, secretArn, database }),
-  );
-  try {
-    const result = await work(transactionId);
-    await client.send(new CommitTransactionCommand({ resourceArn, secretArn, transactionId }));
-    return result;
-  } catch (error) {
-    await client
-      .send(new RollbackTransactionCommand({ resourceArn, secretArn, transactionId }))
-      .catch((rollbackError) => logJson({ event: 'rollback-failed', error: rollbackError.name, message: rollbackError.message }));
-    throw error;
-  }
 }
 
 export const sqlParam = {

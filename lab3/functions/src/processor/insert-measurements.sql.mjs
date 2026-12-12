@@ -11,7 +11,8 @@ WITH incoming AS (
          CAST(:measured_at AS timestamptz) AS measured_at,
          CAST(:jump_threshold AS double precision) AS jump_threshold,
          CAST(:range_anomaly_reason AS text) AS range_anomaly_reason,
-         CAST(:object_key AS text) AS object_key
+         CAST(:object_key AS text) AS object_key,
+         CAST(:received_at AS timestamptz) AS received_at
 ),
 with_delta AS (
   SELECT incoming.*,
@@ -36,10 +37,10 @@ evaluated AS (
 )
 INSERT INTO measurements (
   sensor_id, sensor_type, value, unit, normalized_value, normalized_unit,
-  lat, lon, measured_at, delta, is_anomaly, anomaly_reason, object_key
+  lat, lon, measured_at, received_at, delta, is_anomaly, anomaly_reason, object_key
 )
 SELECT sensor_id, sensor_type, value, unit, normalized_value, normalized_unit,
-       lat, lon, measured_at, delta,
+       lat, lon, measured_at, received_at, delta,
        range_anomaly_reason IS NOT NULL OR jump_anomaly_reason IS NOT NULL,
        NULLIF(concat_ws('; ', range_anomaly_reason, jump_anomaly_reason), ''),
        object_key
@@ -47,7 +48,7 @@ SELECT sensor_id, sensor_type, value, unit, normalized_value, normalized_unit,
 ON CONFLICT (sensor_id, measured_at) DO NOTHING
 `;
 
-export function buildInsertedInTransactionSql(keyCount) {
+export function buildInsertedByBatchSql(keyCount) {
   const keys = Array.from(
     { length: keyCount },
     (_, index) => `(CAST(:sensor_id_${index} AS text), CAST(:measured_at_${index} AS timestamptz))`,
@@ -55,7 +56,7 @@ export function buildInsertedInTransactionSql(keyCount) {
   return `
 SELECT sensor_type, count(*) AS stored, count(*) FILTER (WHERE is_anomaly) AS anomalies
   FROM measurements
- WHERE received_at = now()
+ WHERE received_at = CAST(:batch_received_at AS timestamptz)
    AND (sensor_id, measured_at) IN (${keys.join(', ')})
  GROUP BY sensor_type
 `;
