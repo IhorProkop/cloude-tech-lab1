@@ -5,3 +5,4 @@ node_modules/
 *.tfstate*
 *.tfplan
 loadtest/results/*.log
+lab3/terraform/build/
