@@ -41,10 +41,25 @@ resource "aws_cloudwatch_log_group" "functions" {
   retention_in_days = var.log_retention_days
 }
 
-data "aws_iam_policy_document" "database_access" {
+locals {
+  data_api_actions_by_function = {
+    migrate = ["rds-data:ExecuteStatement"]
+    processor = [
+      "rds-data:BeginTransaction",
+      "rds-data:BatchExecuteStatement",
+      "rds-data:ExecuteStatement",
+      "rds-data:CommitTransaction",
+      "rds-data:RollbackTransaction",
+    ]
+  }
+}
+
+data "aws_iam_policy_document" "function_base" {
+  for_each = local.data_api_actions_by_function
+
   statement {
     sid       = "DataApi"
-    actions   = ["rds-data:ExecuteStatement", "rds-data:BatchExecuteStatement"]
+    actions   = each.value
     resources = [aws_rds_cluster.main.arn]
   }
 
@@ -52,6 +67,12 @@ data "aws_iam_policy_document" "database_access" {
     sid       = "DatabaseSecret"
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [local.db_secret_arn]
+  }
+
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.functions[each.key].arn}:*"]
   }
 }
 
@@ -61,21 +82,9 @@ resource "aws_iam_role" "migrate" {
 }
 
 resource "aws_iam_role_policy" "migrate" {
-  name = "migrate"
-  role = aws_iam_role.migrate.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = concat(
-      jsondecode(data.aws_iam_policy_document.database_access.json).Statement,
-      [{
-        Sid      = "Logs"
-        Effect   = "Allow"
-        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${aws_cloudwatch_log_group.functions["migrate"].arn}:*"
-      }],
-    )
-  })
+  name   = "migrate"
+  role   = aws_iam_role.migrate.id
+  policy = data.aws_iam_policy_document.function_base["migrate"].json
 }
 
 resource "aws_lambda_function" "migrate" {
@@ -106,4 +115,56 @@ resource "aws_lambda_invocation" "migrate" {
   }
 
   depends_on = [aws_rds_cluster_instance.main]
+}
+
+data "aws_iam_policy_document" "processor" {
+  source_policy_documents = [data.aws_iam_policy_document.function_base["processor"].json]
+
+  statement {
+    sid       = "ConsumeMeasurements"
+    actions   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+    resources = [aws_sqs_queue.measurements.arn]
+  }
+}
+
+resource "aws_iam_role" "processor" {
+  name               = "${local.function_names.processor}-function"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy" "processor" {
+  name   = "processor"
+  role   = aws_iam_role.processor.id
+  policy = data.aws_iam_policy_document.processor.json
+}
+
+resource "aws_lambda_function" "processor" {
+  function_name    = local.function_names.processor
+  description      = "Розбирає пачку з SQS, обробляє за sensor_type і записує в Aurora"
+  role             = aws_iam_role.processor.arn
+  runtime          = local.lambda_runtime
+  architectures    = local.lambda_architectures
+  handler          = "processor/index.handler"
+  filename         = data.archive_file.functions.output_path
+  source_code_hash = data.archive_file.functions.output_base64sha256
+  timeout          = 30
+  memory_size      = 256
+
+  environment {
+    variables = local.database_environment
+  }
+
+  depends_on = [aws_cloudwatch_log_group.functions, aws_iam_role_policy.processor]
+}
+
+resource "aws_lambda_event_source_mapping" "processor" {
+  event_source_arn                   = aws_sqs_queue.measurements.arn
+  function_name                      = aws_lambda_function.processor.arn
+  batch_size                         = 10
+  maximum_batching_window_in_seconds = 1
+  function_response_types            = ["ReportBatchItemFailures"]
+
+  scaling_config {
+    maximum_concurrency = 5
+  }
 }
