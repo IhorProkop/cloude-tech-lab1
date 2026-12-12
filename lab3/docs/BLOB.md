@@ -163,12 +163,15 @@ of the AWS SDK for JavaScript v3», без переліку пакетів
   причому бінарні дані в JSON довелося б кодувати в base64 (+33%), тобто кадр понад ~768 КБ уже не вліз би.
   Запит REST API Gateway - до 10 МБ
   ([REST API quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html)),
-  а відповідь Data API - до 1 МБ. Об'єкт S3 - до 5 ТБ, а одним `PUT` - до 5 ГБ.
+  а відповідь Data API - до 1 МБ. В S3 одним `PUT` можна завантажити до 5 ГБ, а multipart upload - до 50 ТБ ([uploading objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html)).
 - **Ціна.** API Gateway, SQS і Lambda оплачуються за запити й тривалість, а великі тіла збільшують і те, й
-  інше: SQS рахує кожні 64 КБ корисного навантаження як окремий запит, тож 86-КБ кадр у черзі - це 2 запити
-  на кожну дію (send, receive, delete), а 1-МБ - 16. `PUT` у S3 - один запит незалежно від розміру, і байти
+  інше: SQS рахує кожні 64 КБ корисного навантаження як окремий запит («Each 64 KB chunk of a payload is billed as
+  1 request», [SQS pricing](https://aws.amazon.com/sqs/pricing/)), тож 86-КБ кадр у черзі - це 2 запити на
+  надсилання й отримання, а 1-МБ - 16; Data API так само рахує кожні 32 КБ як окремий запит
+  ([Aurora pricing](https://aws.amazon.com/rds/aurora/pricing/)). `PUT` у S3 - один запит незалежно від розміру, і байти
   йдуть повз API Gateway і Lambda.
-- **База.** Зберігання в Aurora дорожче за S3 Standard у кілька разів, кожен кадр роздуває таблицю, бекапи і
+- **База.** Зберігання в Aurora - $0.119 за ГБ-місяць проти $0.0245 у S3 Standard (eu-central-1, AWS Price List
+  API, `EUC1-Aurora:StorageUsage` і `EUC1-TimedStorage-ByteHrs`), тобто майже в 5 разів дорожче, кожен кадр роздуває таблицю, бекапи і
   знімки (база в 1000 разів більша при тих самих рядках), WAL і реплікацію. Читання історії тягнуло б мегабайти
   через Data API з його лімітом 1 МБ на відповідь, а `VACUUM` і кеш бази працювали б на картинках замість
   даних. Ключ об'єкта - 80 байт.
