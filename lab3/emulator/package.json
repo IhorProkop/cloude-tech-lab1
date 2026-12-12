@@ -1,0 +1,14 @@
+{
+  "name": "sensor-emulator",
+  "version": "1.0.0",
+  "description": "Emulator of three IoT sensors that post measurements to the ingest API",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.mjs",
+    "receiver": "node --env-file-if-exists=.env src/receiver.mjs"
+  }
+}
