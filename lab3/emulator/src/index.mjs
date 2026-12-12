@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { CameraStats, createCamera } from './camera.mjs';
 import { ConfigError, loadConfig } from './config.mjs';
 import { createLvivSensors } from './sensors.mjs';
 import { IngestSender } from './sender.mjs';
@@ -5,6 +7,7 @@ import { SendStats } from './stats.mjs';
 
 const DRAIN_TIMEOUT_MS = 20000;
 const MAX_CATCH_UP_MS = 1000;
+const CAMERA_DRAIN_POLL_MS = 100;
 
 function readConfigOrExit() {
   try {
@@ -41,8 +44,20 @@ function startSensorSchedule(sensor, onMeasurement) {
   };
 }
 
+function startCameraSchedule(camera, intervalSeconds) {
+  camera.captureAndSend();
+  const timer = setInterval(() => camera.captureAndSend(), intervalSeconds * 1000);
+  return () => clearInterval(timer);
+}
+
+async function waitForCamera(cameraStats, deadlineMs) {
+  while (cameraStats.inFlight > 0 && Date.now() < deadlineMs) await delay(CAMERA_DRAIN_POLL_MS);
+  return cameraStats.inFlight === 0;
+}
+
 const config = readConfigOrExit();
 const stats = new SendStats();
+const cameraStats = new CameraStats();
 const sender = new IngestSender({
   url: config.ingestUrl,
   apiKey: config.apiKey,
@@ -50,6 +65,12 @@ const sender = new IngestSender({
   stats,
 });
 const sensors = createLvivSensors(config);
+const camera = createCamera({
+  uploadsUrl: config.uploadsUrl,
+  ingestUrl: config.ingestUrl,
+  apiKey: config.apiKey,
+  stats: cameraStats,
+});
 
 console.log(
   `Emulator started: url=${config.ingestUrl} run_seconds=${config.runSeconds} anomaly_rate=${config.anomalyRate} max_in_flight=${config.maxInFlightRequests}`,
@@ -57,12 +78,16 @@ console.log(
 for (const sensor of sensors) {
   console.log(`  ${sensor.sensorId} (${sensor.sensorType}) every ${sensor.intervalMs} ms`);
 }
+console.log(`  ${camera.sensorId} (camera) every ${config.cameraIntervalSeconds} s via ${config.uploadsUrl}`);
 
-const stopSchedules = sensors.map((sensor) => startSensorSchedule(sensor, (measurement) => sender.submit(measurement)));
-const statsTimer = setInterval(
-  () => console.log(stats.formatReport('stats', sender)),
-  config.statsIntervalSeconds * 1000,
-);
+const stopSchedules = [
+  ...sensors.map((sensor) => startSensorSchedule(sensor, (measurement) => sender.submit(measurement))),
+  startCameraSchedule(camera, config.cameraIntervalSeconds),
+];
+const statsTimer = setInterval(() => {
+  console.log(stats.formatReport('stats', sender));
+  console.log(cameraStats.formatReport('stats'));
+}, config.statsIntervalSeconds * 1000);
 const runTimer = config.runSeconds > 0 ? setTimeout(() => stop('run time elapsed'), config.runSeconds * 1000) : undefined;
 
 let stopping = false;
@@ -73,10 +98,18 @@ async function stop(reason) {
   for (const stopSchedule of stopSchedules) stopSchedule();
   clearInterval(statsTimer);
   clearTimeout(runTimer);
-  console.log(`Stopping (${reason}), waiting for ${sender.inFlight + sender.queued} unfinished requests`);
-  const drained = await sender.drain(DRAIN_TIMEOUT_MS);
+  console.log(
+    `Stopping (${reason}), waiting for ${sender.inFlight + sender.queued} unfinished requests and ${cameraStats.inFlight} camera frames`,
+  );
+  const deadlineMs = Date.now() + DRAIN_TIMEOUT_MS;
+  const [sensorsDrained, cameraDrained] = await Promise.all([
+    sender.drain(DRAIN_TIMEOUT_MS),
+    waitForCamera(cameraStats, deadlineMs),
+  ]);
+  const drained = sensorsDrained && cameraDrained;
   if (!drained) console.error(`Drain timed out after ${DRAIN_TIMEOUT_MS} ms`);
   console.log(stats.formatReport('final', sender));
+  console.log(cameraStats.formatReport('final'));
   process.exit(drained ? 0 : 1);
 }
 

@@ -2,6 +2,7 @@ import { batchExecuteStatement, inTransaction, queryJson, sqlParam } from '../sh
 import { InvalidMeasurementError } from '../shared/errors.mjs';
 import { logJson } from '../shared/log.mjs';
 import { putRawMeasurement } from '../shared/raw-store.mjs';
+import { processCamera } from './handlers/camera.mjs';
 import { processHumidity } from './handlers/humidity.mjs';
 import { processIlluminance } from './handlers/illuminance.mjs';
 import { processTemperature } from './handlers/temperature.mjs';
@@ -12,6 +13,7 @@ const HANDLERS_BY_SENSOR_TYPE = {
   temperature: processTemperature,
   humidity: processHumidity,
   illuminance: processIlluminance,
+  camera: processCamera,
 };
 
 async function processRecord(record) {
@@ -19,6 +21,9 @@ async function processRecord(record) {
   const processBySensorType = HANDLERS_BY_SENSOR_TYPE[measurement.sensorType];
   if (!processBySensorType) {
     throw new InvalidMeasurementError(`unknown sensor_type "${measurement.sensorType}"`);
+  }
+  if (measurement.sensorType !== 'camera' && measurement.objectKey !== null) {
+    throw new InvalidMeasurementError('object_key is allowed only for sensor_type camera');
   }
   const result = await processBySensorType(measurement);
   return { messageId: record.messageId, rawBody: record.body, measurement, result };
@@ -37,6 +42,7 @@ function toInsertParameters({ measurement, result }) {
     sqlParam.text('measured_at', measurement.measuredAt),
     sqlParam.double('jump_threshold', result.jumpThreshold),
     sqlParam.text('range_anomaly_reason', result.rangeAnomalyReason),
+    sqlParam.text('object_key', measurement.objectKey),
   ];
 }
 

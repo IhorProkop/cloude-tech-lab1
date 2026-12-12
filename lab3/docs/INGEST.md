@@ -22,13 +22,14 @@
 | Поле | Тип | Обмеження | Приклад |
 | --- | --- | --- | --- |
 | `sensor_id` | рядок | 1-64 символи | `temp-lviv-01` |
-| `sensor_type` | рядок | одне з `temperature`, `humidity`, `illuminance` | `temperature` |
+| `sensor_type` | рядок | одне з `temperature`, `humidity`, `illuminance`, `camera` | `temperature` |
 | `value` | число | будь-яке число (ціле чи дробове) | `3.27` |
 | `unit` | рядок | 1-16 символів | `C` |
 | `location` | об'єкт | `lat` -90..90 і `lon` -180..180, обидва обов'язкові числа, інших полів немає | `{"lat": 49.8419, "lon": 24.0315}` |
 | `measured_at` | рядок | ISO 8601 в UTC із `Z`, до 6 знаків дробу секунди | `2026-12-12T17:39:54.262Z` |
+| `object_key` | рядок | `^camera/`, до 512 символів; обов'язковий для `camera` і заборонений для інших типів (`oneOf`) | `camera/cam-lviv-01/2026/12/12/190933161-....png` |
 
-Усі 6 полів обов'язкові, інші поля заборонені (`additionalProperties: false`). Модель `Measurement` - JSON
+Усі 6 полів обов'язкові (для камери ще `object_key`, див. [BLOB.md](BLOB.md)), інші поля заборонені (`additionalProperties: false`). Модель `Measurement` - JSON
 Schema draft-04 (`lab3/terraform/api.tf`), шаблон для `measured_at`:
 
 ```

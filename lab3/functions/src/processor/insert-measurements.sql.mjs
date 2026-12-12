@@ -10,7 +10,8 @@ WITH incoming AS (
          CAST(:lon AS double precision) AS lon,
          CAST(:measured_at AS timestamptz) AS measured_at,
          CAST(:jump_threshold AS double precision) AS jump_threshold,
-         CAST(:range_anomaly_reason AS text) AS range_anomaly_reason
+         CAST(:range_anomaly_reason AS text) AS range_anomaly_reason,
+         CAST(:object_key AS text) AS object_key
 ),
 with_delta AS (
   SELECT incoming.*,
@@ -35,12 +36,13 @@ evaluated AS (
 )
 INSERT INTO measurements (
   sensor_id, sensor_type, value, unit, normalized_value, normalized_unit,
-  lat, lon, measured_at, delta, is_anomaly, anomaly_reason
+  lat, lon, measured_at, delta, is_anomaly, anomaly_reason, object_key
 )
 SELECT sensor_id, sensor_type, value, unit, normalized_value, normalized_unit,
        lat, lon, measured_at, delta,
        range_anomaly_reason IS NOT NULL OR jump_anomaly_reason IS NOT NULL,
-       NULLIF(concat_ws('; ', range_anomaly_reason, jump_anomaly_reason), '')
+       NULLIF(concat_ws('; ', range_anomaly_reason, jump_anomaly_reason), ''),
+       object_key
   FROM evaluated
 ON CONFLICT (sensor_id, measured_at) DO NOTHING
 `;

@@ -1,3 +1,4 @@
+import { presignFrameDownload } from '../shared/camera-storage.mjs';
 import { isDatabaseWakingUp, queryJson, sqlParam } from '../shared/data-api.mjs';
 import { badRequest, jsonResponse } from '../shared/http.mjs';
 import { logJson } from '../shared/log.mjs';
@@ -7,7 +8,7 @@ import { InvalidHistoryQueryError, parseHistoryQuery } from './query.mjs';
 const HISTORY_SQL = `
 SELECT sensor_id, sensor_type, value, unit, normalized_value, normalized_unit, lat, lon,
        to_char(measured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS measured_at,
-       round(delta::numeric, 6)::double precision AS delta, is_anomaly, anomaly_reason
+       round(delta::numeric, 6)::double precision AS delta, is_anomaly, anomaly_reason, object_key
   FROM measurements
  WHERE sensor_id = :sensor_id
    AND measured_at >= CAST(:from AS timestamptz)
@@ -29,6 +30,7 @@ function fromAuroraRow(row) {
     delta: row.delta ?? null,
     is_anomaly: row.is_anomaly,
     anomaly_reason: row.anomaly_reason ?? null,
+    object_key: row.object_key ?? null,
   };
 }
 
@@ -54,9 +56,22 @@ function fromRawItem(item) {
     delta: null,
     is_anomaly: null,
     anomaly_reason: null,
+    object_key: typeof raw.object_key === 'string' ? raw.object_key : null,
     received_at: item.receivedAt ?? null,
     raw_body: item.rawBody ?? null,
   };
+}
+
+async function withImageLinks(measurements) {
+  return Promise.all(
+    measurements.map(async (measurement) => {
+      if (measurement.sensor_type !== 'camera' || !measurement.object_key) {
+        const { object_key: ignoredObjectKey, ...withoutObjectKey } = measurement;
+        return withoutObjectKey;
+      }
+      return { ...measurement, image_url: await presignFrameDownload(measurement.object_key) };
+    }),
+  );
 }
 
 async function readFromAurora(query) {
@@ -85,7 +100,8 @@ export async function handler(event) {
 
   const startedAtMs = Date.now();
   try {
-    const measurements = query.source === 'dynamodb' ? await readFromDynamoDb(query) : await readFromAurora(query);
+    const stored = query.source === 'dynamodb' ? await readFromDynamoDb(query) : await readFromAurora(query);
+    const measurements = await withImageLinks(stored);
     logJson({ event: 'history-served', ...query, rows: measurements.length, durationMs: Date.now() - startedAtMs });
     return jsonResponse(200, measurements);
   } catch (error) {

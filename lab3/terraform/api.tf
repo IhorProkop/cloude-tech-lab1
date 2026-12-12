@@ -1,5 +1,6 @@
 locals {
-  sensor_types             = ["temperature", "humidity", "illuminance"]
+  scalar_sensor_types      = ["temperature", "humidity", "illuminance"]
+  sensor_types             = concat(local.scalar_sensor_types, ["camera"])
   measured_at_pattern      = "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
   sqs_send_message_request = <<-EOT
     {"QueueUrl": "${aws_sqs_queue.measurements.url}", "MessageBody": "$util.escapeJavaScript($input.body).replaceAll("\\'", "'")"}
@@ -49,7 +50,18 @@ resource "aws_api_gateway_model" "measurement" {
         }
       }
       measured_at = { type = "string", pattern = local.measured_at_pattern }
+      object_key  = { type = "string", pattern = "^camera/", maxLength = 512 }
     }
+    oneOf = [
+      {
+        properties = { sensor_type = { enum = ["camera"] } }
+        required   = ["object_key"]
+      },
+      {
+        properties = { sensor_type = { enum = local.scalar_sensor_types } }
+        not        = { required = ["object_key"] }
+      },
+    ]
   })
 }
 
@@ -199,6 +211,9 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_resource.sensor_history,
       aws_api_gateway_method.get_sensor_history,
       aws_api_gateway_integration.get_sensor_history,
+      aws_api_gateway_resource.uploads,
+      aws_api_gateway_method.post_uploads,
+      aws_api_gateway_integration.post_uploads,
     ]))
   }
 
@@ -282,4 +297,26 @@ resource "aws_api_gateway_integration" "get_sensor_history" {
   type                    = "AWS_PROXY"
   integration_http_method = "POST"
   uri                     = aws_lambda_function.history.invoke_arn
+}
+resource "aws_api_gateway_resource" "uploads" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_rest_api.main.root_resource_id
+  path_part   = "uploads"
+}
+
+resource "aws_api_gateway_method" "post_uploads" {
+  rest_api_id      = aws_api_gateway_rest_api.main.id
+  resource_id      = aws_api_gateway_resource.uploads.id
+  http_method      = "POST"
+  authorization    = "NONE"
+  api_key_required = true
+}
+
+resource "aws_api_gateway_integration" "post_uploads" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.uploads.id
+  http_method             = aws_api_gateway_method.post_uploads.http_method
+  type                    = "AWS_PROXY"
+  integration_http_method = "POST"
+  uri                     = aws_lambda_function.uploads.invoke_arn
 }

@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | `id` | `bigint` identity, PK | сурогатний ключ |
 | `sensor_id` | `text`, 1-64 символи | ідентифікатор датчика |
-| `sensor_type` | `text`, CHECK `temperature`, `humidity`, `illuminance` | тип датчика |
+| `sensor_type` | `text`, CHECK `temperature`, `humidity`, `illuminance`, `camera` | тип датчика |
 | `value`, `unit` | `double precision`, `text` | значення і одиниця, як прийшли від датчика |
 | `normalized_value`, `normalized_unit` | `double precision`, `text` | значення в базовій одиниці типу (C, %, lx) |
 | `lat`, `lon` | `double precision`, CHECK -90..90 і -180..180 | координати |
@@ -19,6 +19,7 @@
 | `received_at` | `timestamptz`, default `now()` | коли рядок записано |
 | `delta` | `double precision`, null | різниця з попереднім збереженим вимірюванням датчика в базовій одиниці |
 | `is_anomaly`, `anomaly_reason` | `boolean`, `text` | аномалія і причина (поза нормою, стрибок) |
+| `object_key` | `text`, null | ключ кадру в S3 для `camera`; CHECK `(sensor_type = 'camera') = (object_key IS NOT NULL)` ([BLOB.md](BLOB.md)) |
 
 `CONSTRAINT measurements_sensor_measured_at_key UNIQUE (sensor_id, measured_at)` - захист від дублів
 (`ON CONFLICT ... DO NOTHING` в обробнику) і водночас індекс для історії.

@@ -12,12 +12,14 @@ locals {
 
   storage_environment = merge(local.database_environment, {
     RAW_TABLE_NAME = aws_dynamodb_table.raw_measurements.name
+    CAMERA_BUCKET  = aws_s3_bucket.camera.id
   })
 
   function_names = {
     migrate   = "${var.project}-migrate"
     processor = "${var.project}-processor"
     history   = "${var.project}-history"
+    uploads   = "${var.project}-upload-url"
   }
 }
 
@@ -136,6 +138,24 @@ data "aws_iam_policy_document" "processor" {
     actions   = ["dynamodb:PutItem"]
     resources = [aws_dynamodb_table.raw_measurements.arn]
   }
+
+  statement {
+    sid       = "InspectCameraFrames"
+    actions   = ["s3:GetObject"]
+    resources = [local.camera_objects_arn]
+  }
+
+  statement {
+    sid       = "DistinguishMissingCameraFrames"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.camera.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["camera/*"]
+    }
+  }
 }
 
 resource "aws_iam_role" "processor" {
@@ -188,6 +208,12 @@ data "aws_iam_policy_document" "history" {
     actions   = ["dynamodb:Query"]
     resources = [aws_dynamodb_table.raw_measurements.arn]
   }
+
+  statement {
+    sid       = "SignCameraFrameDownloads"
+    actions   = ["s3:GetObject"]
+    resources = [local.camera_objects_arn]
+  }
 }
 
 resource "aws_iam_role" "history" {
@@ -226,4 +252,58 @@ resource "aws_lambda_permission" "history_from_api_gateway" {
   function_name = aws_lambda_function.history.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/${aws_api_gateway_stage.v1.stage_name}/GET/sensors/*/history"
+}
+
+data "aws_iam_policy_document" "uploads" {
+  statement {
+    sid       = "SignCameraFrameUploads"
+    actions   = ["s3:PutObject"]
+    resources = [local.camera_objects_arn]
+  }
+
+  statement {
+    sid       = "Logs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.functions["uploads"].arn}:*"]
+  }
+}
+
+resource "aws_iam_role" "uploads" {
+  name               = "${local.function_names.uploads}-function"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy" "uploads" {
+  name   = "upload-url"
+  role   = aws_iam_role.uploads.id
+  policy = data.aws_iam_policy_document.uploads.json
+}
+
+resource "aws_lambda_function" "uploads" {
+  function_name    = local.function_names.uploads
+  description      = "POST /uploads: підписаний URL для завантаження кадру камери в S3"
+  role             = aws_iam_role.uploads.arn
+  runtime          = local.lambda_runtime
+  architectures    = local.lambda_architectures
+  handler          = "uploads/index.handler"
+  filename         = data.archive_file.functions.output_path
+  source_code_hash = data.archive_file.functions.output_base64sha256
+  timeout          = 10
+  memory_size      = 256
+
+  environment {
+    variables = {
+      CAMERA_BUCKET = aws_s3_bucket.camera.id
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.functions, aws_iam_role_policy.uploads]
+}
+
+resource "aws_lambda_permission" "uploads_from_api_gateway" {
+  statement_id  = "AllowApiGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.uploads.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/${aws_api_gateway_stage.v1.stage_name}/POST/uploads"
 }

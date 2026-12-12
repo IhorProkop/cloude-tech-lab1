@@ -1,13 +1,15 @@
 # Емулятор датчиків
 
 Node.js 24 без залежностей. Три датчики у Львові надсилають вимірювання окремими `POST`-запитами на адресу
-приймача з заголовком `x-api-key`.
+приймача з заголовком `x-api-key`, а четвертий - камера - завантажує кадри в S3 за підписаним URL
+([BLOB.md](../docs/BLOB.md)).
 
 | Датчик | `sensor_type` | Одиниця | Координати | Базове значення | Аномалія |
 | --- | --- | --- | --- | --- | --- |
 | `temp-lviv-01` | `temperature` | `C` | 49.8419, 24.0315 | 3 C ± 5 | 62..85 або -60..-42 C |
 | `hum-lviv-01` | `humidity` | `%` | 49.8327, 23.9421 | 78 % ± 12 | 104..130 або -15..-2 % |
 | `lux-lviv-01` | `illuminance` | `lx` | 49.8484, 24.0222 | 18 000 lx ± 8 000 | 125 000..160 000 lx |
+| `cam-lviv-01` | `camera` | `bytes` | 49.8397, 24.0297 | PNG 320x240, 73-86 КБ | - |
 
 Значення змінюється плавним випадковим дрейфом навколо базового (крок 0.05 C, 0.15 %, 150 lx і слабке
 притягання до базового значення). З імовірністю `ANOMALY_RATE` одне вимірювання - різкий викид за межі норми,
@@ -41,13 +43,15 @@ Node.js 24 без залежностей. Три датчики у Львові 
 | `TEMPERATURE_INTERVAL_MS` | 20-100 | інтервал між вимірюваннями температури |
 | `HUMIDITY_INTERVAL_MS` | 20-100 | інтервал для вологості |
 | `ILLUMINANCE_INTERVAL_MS` | 20-100 | інтервал для освітленості |
+| `CAMERA_INTERVAL_SECONDS` | 10-30 | інтервал між кадрами камери |
+| `UPLOADS_URL` | необов'язково | адреса `POST /uploads`; за замовчуванням `INGEST_URL` з `/uploads` замість `/measurements` |
 | `RUN_SECONDS` | 0 | скільки секунд працювати, 0 - до Ctrl+C |
 | `STATS_INTERVAL_SECONDS` | 5 | як часто писати статистику |
 | `ANOMALY_RATE` | 0.01 | імовірність аномального викиду для кожного вимірювання |
 | `MAX_IN_FLIGHT_REQUESTS` | 50 | скільки запитів одночасно в дорозі |
 | `RECEIVER_PORT` | 8080 | порт локального приймача |
 
-Якщо інтервал поза 20-100 мс, не задано `INGEST_URL` чи `API_KEY` або значення не число, емулятор не стартує:
+Якщо інтервал датчика поза 20-100 мс, камери - поза 10-30 с, не задано `INGEST_URL` чи `API_KEY` або значення не число, емулятор не стартує:
 
 ```
 Configuration error: TEMPERATURE_INTERVAL_MS must be between 20 and 100, got 10
@@ -62,6 +66,20 @@ Configuration error: TEMPERATURE_INTERVAL_MS must be between 20 and 100, got 10
 - На мережеву помилку, таймаут 10 с або відповідь 5xx - до 2 повторів з тим самим тілом (пауза 200 і 400 мс).
   4xx не повторюється: той самий запит знову отримає ту саму відмову.
 - Перші 5 помилок кожного виду пишуться в stderr з кодом і тілом відповіді, далі лише рахуються.
+
+## Камера
+
+Кожні `CAMERA_INTERVAL_SECONDS` (`src/camera.mjs`):
+
+1. `renderCameraFrame` (`src/png-frame.mjs`) генерує PNG 320x240 засобами `node:zlib` (`deflateSync`, `crc32`):
+   небо, земля, «сонце», що зсувається з кожним кадром, і шум, тож кадри різні. Нестиснений кадр -
+   230 640 байт, тобто завжди менше 1 МБ, і розмір ще раз перевіряється перед відправкою;
+2. `POST /uploads` з `{sensor_id, content_type: "image/png", size_bytes}` - відповідь `{upload_url, object_key}`;
+3. `PUT` байтів на `upload_url` з `Content-Type: image/png`, `Content-Length` і `If-None-Match: *`;
+4. лише після `200` на `PUT` - `POST /measurements` з `sensor_type: "camera"`, `value` = розмір у байтах,
+   `unit: "bytes"` і `object_key`.
+
+Помилка на будь-якому кроці рахується окремо, наступні кроки для цього кадру не виконуються.
 
 ## Журнал
 
@@ -81,6 +99,12 @@ Configuration error: TEMPERATURE_INTERVAL_MS must be between 20 and 100, got 10
 | `retries` | скільки було повторів |
 | `in_flight`, `queued` | запити в дорозі і в черзі відправника |
 | `rate`, `avg_rate` | завершених запитів за секунду з минулого рядка і за весь час |
+
+Камера пише окремий рядок:
+
+```
+[2026-12-12T19:09:37.847Z] final-camera frames=12 accepted=12 bytes_uploaded=993949 errors_upload_url=0 errors_put=0 errors_measurement=0 in_flight=0
+```
 
 `sent = accepted + errors_4xx + errors_5xx + errors_network + unexpected_status`. На Ctrl+C, SIGTERM або
 після `RUN_SECONDS` таймери зупиняються, емулятор чекає до 20 с на незавершені запити і пише рядок `final`,
@@ -105,6 +129,15 @@ docker run --rm --env-file .env sensor-emulator
 Образ на `node:24.22.0-bookworm-slim`, процес працює від користувача `node`. `docker stop` надсилає SIGTERM, і
 емулятор так само дочікується запитів і пише підсумок. Значення в `.env` для `--env-file` пишуться без лапок.
 
+## Невалідне повідомлення для DLQ
+
+```powershell
+npm run send-invalid
+```
+
+Надсилає через API одне вимірювання `temperature` з `unit: "lx"`: воно проходить JSON-схему, але обробник його
+відхиляє, і після 3 спроб воно опиняється в DLQ ([DLQ.md](../docs/DLQ.md)). Друкує `messageId`.
+
 ## Локальний приймач
 
 `npm run receiver` запускає HTTP-сервер на `RECEIVER_PORT` (8080), який поводиться як API Gateway:
@@ -113,9 +146,13 @@ docker run --rm --env-file .env sensor-emulator
 - тіло перевіряється за тими самими правилами, що й JSON-схема в API Gateway (усі 6 полів, `sensor_type` з
   переліку, `value` - число, `unit` 1-16 символів, `lat` -90..90, `lon` -180..180, `measured_at` - ISO 8601 UTC
   із `Z`, зайві поля заборонені) - `400 {"message":"Invalid request body","errors":[...]}`;
-- валідне тіло - `202 {"messageId":"<uuid>"}`.
+- валідне тіло - `202 {"messageId":"<uuid>"}`;
+- `POST /uploads` перевіряє `sensor_id`, `content_type` (`image/png`, `image/jpeg`) і `size_bytes` (1..1 048 576)
+  і видає `upload_url` на себе (`http://<host>/local-uploads/<token>`);
+- `PUT` на цей URL приймається лише з тим самим `Content-Type`, тією самою довжиною і `If-None-Match: *`,
+  інакше `403`; повторний `PUT` - `412`.
 
-Приймач раз на 5 с пише лічильники `accepted`, `rejected_400`, `rejected_403`, якщо вони змінились.
+Приймач раз на 5 с пише лічильники `accepted`, `rejected_400`, `rejected_403`, `upload_urls`, `frames_stored`, `frames_rejected`, якщо вони змінились.
 
 ```powershell
 npm run receiver

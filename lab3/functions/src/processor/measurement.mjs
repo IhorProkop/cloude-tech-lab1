@@ -22,7 +22,15 @@ export function parseMeasurement(body) {
   if (typeof message !== 'object' || message === null || Array.isArray(message)) {
     throw new InvalidMeasurementError('body is not a JSON object');
   }
-  const { sensor_id: sensorId, sensor_type: sensorType, value, unit, location, measured_at: measuredAt } = message;
+  const {
+    sensor_id: sensorId,
+    sensor_type: sensorType,
+    value,
+    unit,
+    location,
+    measured_at: measuredAt,
+    object_key: objectKey,
+  } = message;
   if (typeof sensorId !== 'string' || sensorId.length < 1 || sensorId.length > 64) {
     throw new InvalidMeasurementError('sensor_id must be a string of 1-64 characters');
   }
@@ -42,5 +50,6 @@ export function parseMeasurement(body) {
     lon: requireCoordinate(location, 'lon', 180),
     measuredAt,
     measuredAtMs: Date.parse(measuredAt),
+    objectKey: typeof objectKey === 'string' ? objectKey : null,
   };
 }

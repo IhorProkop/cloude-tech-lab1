@@ -63,6 +63,12 @@ variable "db_seconds_until_auto_pause" {
   default     = 3600
 }
 
+variable "camera_frame_retention_days" {
+  description = "Через скільки днів lifecycle видаляє кадри камери з S3"
+  type        = number
+  default     = 7
+}
+
 variable "log_retention_days" {
   description = "Скільки днів зберігати журнали функцій"
   type        = number

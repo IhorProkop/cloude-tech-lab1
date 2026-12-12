@@ -1,5 +1,7 @@
 export const SENSOR_INTERVAL_MIN_MS = 20;
 export const SENSOR_INTERVAL_MAX_MS = 100;
+export const CAMERA_INTERVAL_MIN_SECONDS = 10;
+export const CAMERA_INTERVAL_MAX_SECONDS = 30;
 
 export class ConfigError extends Error {}
 
@@ -58,9 +60,26 @@ function readSensorInterval(env, name) {
   return readInteger(env, name, { min: SENSOR_INTERVAL_MIN_MS, max: SENSOR_INTERVAL_MAX_MS });
 }
 
+function deriveUploadsUrl(env, ingestUrl) {
+  const explicit = readRaw(env, 'UPLOADS_URL');
+  if (explicit) return readIngestUrl({ INGEST_URL: explicit });
+  const url = new URL(ingestUrl);
+  url.pathname = url.pathname.replace(/\/measurements\/?$/, '/uploads');
+  if (!url.pathname.endsWith('/uploads')) {
+    throw new ConfigError('UPLOADS_URL is required when INGEST_URL does not end with /measurements');
+  }
+  return url.toString();
+}
+
 export function loadConfig(env = process.env) {
+  const ingestUrl = readIngestUrl(env);
   return {
-    ingestUrl: readIngestUrl(env),
+    ingestUrl,
+    uploadsUrl: deriveUploadsUrl(env, ingestUrl),
+    cameraIntervalSeconds: readInteger(env, 'CAMERA_INTERVAL_SECONDS', {
+      min: CAMERA_INTERVAL_MIN_SECONDS,
+      max: CAMERA_INTERVAL_MAX_SECONDS,
+    }),
     apiKey: readRequiredString(env, 'API_KEY'),
     intervalsMs: {
       temperature: readSensorInterval(env, 'TEMPERATURE_INTERVAL_MS'),
