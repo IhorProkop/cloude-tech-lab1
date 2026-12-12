@@ -1,0 +1,60 @@
+import { isDatabaseWakingUp, queryJson, sqlParam } from '../shared/data-api.mjs';
+import { badRequest, jsonResponse } from '../shared/http.mjs';
+import { logJson } from '../shared/log.mjs';
+import { InvalidHistoryQueryError, parseHistoryQuery } from './query.mjs';
+
+const HISTORY_SQL = `
+SELECT sensor_id, sensor_type, value, unit, normalized_value, normalized_unit, lat, lon,
+       to_char(measured_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS measured_at,
+       round(delta::numeric, 6)::double precision AS delta, is_anomaly, anomaly_reason
+  FROM measurements
+ WHERE sensor_id = :sensor_id
+   AND measured_at >= CAST(:from AS timestamptz)
+   AND measured_at <= CAST(:to AS timestamptz)
+ ORDER BY measured_at DESC
+ LIMIT :limit
+`;
+
+function toMeasurement(row) {
+  return {
+    sensor_id: row.sensor_id,
+    sensor_type: row.sensor_type,
+    value: row.value,
+    unit: row.unit,
+    normalized_value: row.normalized_value,
+    normalized_unit: row.normalized_unit,
+    location: { lat: row.lat, lon: row.lon },
+    measured_at: row.measured_at,
+    delta: row.delta ?? null,
+    is_anomaly: row.is_anomaly,
+    anomaly_reason: row.anomaly_reason ?? null,
+  };
+}
+
+export async function handler(event) {
+  let query;
+  try {
+    query = parseHistoryQuery(event);
+  } catch (error) {
+    if (error instanceof InvalidHistoryQueryError) return badRequest('Invalid history query', error.message);
+    throw error;
+  }
+
+  const startedAtMs = Date.now();
+  try {
+    const rows = await queryJson(HISTORY_SQL, [
+      sqlParam.text('sensor_id', query.sensorId),
+      sqlParam.text('from', query.from),
+      sqlParam.text('to', query.to),
+      sqlParam.long('limit', query.limit),
+    ]);
+    logJson({ event: 'history-served', ...query, rows: rows.length, durationMs: Date.now() - startedAtMs });
+    return jsonResponse(200, rows.map(toMeasurement));
+  } catch (error) {
+    logJson({ event: 'history-failed', ...query, error: error.name, message: error.message });
+    if (isDatabaseWakingUp(error)) {
+      return jsonResponse(503, { message: 'Database is resuming, retry in a few seconds' }, { 'retry-after': '5' });
+    }
+    return jsonResponse(500, { message: 'Internal error' });
+  }
+}

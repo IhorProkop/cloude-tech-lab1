@@ -194,6 +194,11 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_integration_response.post_measurements_accepted,
       aws_api_gateway_integration_response.post_measurements_failed,
       aws_api_gateway_gateway_response.bad_request_body,
+      aws_api_gateway_resource.sensors,
+      aws_api_gateway_resource.sensor,
+      aws_api_gateway_resource.sensor_history,
+      aws_api_gateway_method.get_sensor_history,
+      aws_api_gateway_integration.get_sensor_history,
     ]))
   }
 
@@ -235,4 +240,46 @@ resource "aws_api_gateway_usage_plan_key" "emulator" {
   key_id        = aws_api_gateway_api_key.emulator.id
   key_type      = "API_KEY"
   usage_plan_id = aws_api_gateway_usage_plan.emulator.id
+}
+
+resource "aws_api_gateway_resource" "sensors" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_rest_api.main.root_resource_id
+  path_part   = "sensors"
+}
+
+resource "aws_api_gateway_resource" "sensor" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.sensors.id
+  path_part   = "{sensor_id}"
+}
+
+resource "aws_api_gateway_resource" "sensor_history" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.sensor.id
+  path_part   = "history"
+}
+
+resource "aws_api_gateway_method" "get_sensor_history" {
+  rest_api_id      = aws_api_gateway_rest_api.main.id
+  resource_id      = aws_api_gateway_resource.sensor_history.id
+  http_method      = "GET"
+  authorization    = "NONE"
+  api_key_required = true
+
+  request_parameters = {
+    "method.request.path.sensor_id"    = true
+    "method.request.querystring.from"  = false
+    "method.request.querystring.to"    = false
+    "method.request.querystring.limit" = false
+  }
+}
+
+resource "aws_api_gateway_integration" "get_sensor_history" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.sensor_history.id
+  http_method             = aws_api_gateway_method.get_sensor_history.http_method
+  type                    = "AWS_PROXY"
+  integration_http_method = "POST"
+  uri                     = aws_lambda_function.history.invoke_arn
 }

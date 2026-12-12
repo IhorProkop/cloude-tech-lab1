@@ -44,6 +44,7 @@ resource "aws_cloudwatch_log_group" "functions" {
 locals {
   data_api_actions_by_function = {
     migrate = ["rds-data:ExecuteStatement"]
+    history = ["rds-data:ExecuteStatement"]
     processor = [
       "rds-data:BeginTransaction",
       "rds-data:BatchExecuteStatement",
@@ -167,4 +168,41 @@ resource "aws_lambda_event_source_mapping" "processor" {
   scaling_config {
     maximum_concurrency = 5
   }
+}
+resource "aws_iam_role" "history" {
+  name               = "${local.function_names.history}-function"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+}
+
+resource "aws_iam_role_policy" "history" {
+  name   = "history"
+  role   = aws_iam_role.history.id
+  policy = data.aws_iam_policy_document.function_base["history"].json
+}
+
+resource "aws_lambda_function" "history" {
+  function_name    = local.function_names.history
+  description      = "GET /sensors/{sensor_id}/history: історія вимірювань датчика з Aurora"
+  role             = aws_iam_role.history.arn
+  runtime          = local.lambda_runtime
+  architectures    = local.lambda_architectures
+  handler          = "history/index.handler"
+  filename         = data.archive_file.functions.output_path
+  source_code_hash = data.archive_file.functions.output_base64sha256
+  timeout          = 30
+  memory_size      = 256
+
+  environment {
+    variables = local.database_environment
+  }
+
+  depends_on = [aws_cloudwatch_log_group.functions, aws_iam_role_policy.history]
+}
+
+resource "aws_lambda_permission" "history_from_api_gateway" {
+  statement_id  = "AllowApiGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.history.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/${aws_api_gateway_stage.v1.stage_name}/GET/sensors/*/history"
 }
