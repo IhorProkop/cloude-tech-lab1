@@ -4,7 +4,17 @@
 з базою PostgreSQL. Застосунок зібраний у Docker-образ і працює в AWS на ECS Fargate за балансувальником,
 інфраструктура описана в Terraform, а деплой нової версії робить GitHub Actions.
 
+## Лабораторні роботи
+
+| Лаба | Де в репозиторії | Тег |
+| --- | --- | --- |
+| 1 - REST API в хмарі | корінь: `app/`, `infra/`, `.github/` | `lab1` |
+| 2 - автомасштабування, моніторинг, кешування | корінь, документи в `docs/`, `loadtest/` | `lab2` |
+| 3 - serverless-конвеєр для IoT-датчиків | [`lab3/`](lab3/) | `lab3` |
+
 ## Адреса
+
+Стенд лабораторних 1-2 видалено після захисту (`terraform destroy`), адреси нижче вже не працюють.
 
 - API: http://cloude-tech-lab1-alb-397340860.eu-central-1.elb.amazonaws.com
 - Swagger UI: http://cloude-tech-lab1-alb-397340860.eu-central-1.elb.amazonaws.com/docs
@@ -40,6 +50,7 @@
     main/                        мережа, ALB, ECS, автомасштабування, Redis, RDS, ECR, SQS, секрети і моніторинг
   loadtest/                      сценарії k6 (script.js, idempotency.js, queue.js), run.ps1 і результати прогонів
   docs/                          звіти лабораторної роботи 2 і знімки графіків
+  lab3/                          лабораторна робота 3: serverless-конвеєр, окремий README
 ```
 
 ## Локальний запуск
